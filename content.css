@@ -1,0 +1,175 @@
+/* Slop Stopper Styles */
+
+/* Collapsed card - main container */
+.slop-collapsed-card {
+  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+  border: 1px solid #2d3748;
+  border-left: 3px solid #e53e3e;
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin: 4px 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  transition: all 0.2s ease;
+}
+
+.slop-collapsed-card:hover {
+  background: linear-gradient(135deg, #1f1f3a 0%, #1a2744 100%);
+  border-color: #4a5568;
+}
+
+/* Card content layout */
+.slop-card-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Stop icon */
+.slop-icon {
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+/* Main label */
+.slop-label {
+  color: #fc8181;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+/* Username */
+.slop-username {
+  color: #90cdf4;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Repeat offender badge */
+.slop-repeat-badge {
+  background: #c53030;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+/* Confidence indicator */
+.slop-confidence {
+  color: #a0aec0;
+  font-size: 12px;
+  margin-left: auto;
+}
+
+/* Expand/Show button */
+.slop-expand-btn {
+  background: transparent;
+  border: 1px solid #4a5568;
+  color: #a0aec0;
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-weight: 500;
+}
+
+.slop-expand-btn:hover {
+  background: #2d3748;
+  border-color: #718096;
+  color: #e2e8f0;
+}
+
+/* When expanded */
+.slop-collapsed-card.expanded {
+  border-left-color: #48bb78;
+  background: linear-gradient(135deg, #1a2e1a 0%, #162e16 100%);
+}
+
+.slop-collapsed-card.expanded .slop-label {
+  color: #68d391;
+}
+
+.slop-collapsed-card.expanded .slop-expand-btn {
+  background: #276749;
+  border-color: #48bb78;
+  color: #fff;
+}
+
+/* Hide mode - when user chooses to completely hide */
+body.slop-hide-mode .slop-collapsed-card {
+  display: none !important;
+}
+
+body.slop-hide-mode [data-slop-detected="true"] {
+  display: none !important;
+}
+
+/* Light mode support (Twitter's light theme) */
+@media (prefers-color-scheme: light) {
+  .slop-collapsed-card {
+    background: linear-gradient(135deg, #f7fafc 0%, #edf2f7 100%);
+    border-color: #e2e8f0;
+  }
+
+  .slop-collapsed-card:hover {
+    background: linear-gradient(135deg, #edf2f7 0%, #e2e8f0 100%);
+  }
+
+  .slop-label {
+    color: #c53030;
+  }
+
+  .slop-username {
+    color: #2b6cb0;
+  }
+
+  .slop-confidence {
+    color: #718096;
+  }
+
+  .slop-expand-btn {
+    border-color: #cbd5e0;
+    color: #4a5568;
+  }
+
+  .slop-expand-btn:hover {
+    background: #e2e8f0;
+    color: #2d3748;
+  }
+
+  .slop-collapsed-card.expanded {
+    background: linear-gradient(135deg, #f0fff4 0%, #c6f6d5 100%);
+  }
+
+  .slop-collapsed-card.expanded .slop-label {
+    color: #276749;
+  }
+}
+
+/* Animation for new detections */
+@keyframes slop-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.slop-collapsed-card {
+  animation: slop-slide-in 0.3s ease-out;
+}
+
+/* Smooth removal transition (kept from original) */
+[data-slop-detected="true"] {
+  transition: opacity 0.2s ease-out,
+              max-height 0.2s ease-out,
+              margin 0.2s ease-out,
+              padding 0.2s ease-out !important;
+}

@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Slop Stopper Settings</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #15202b;
+      color: #ffffff;
+      padding: 40px;
+      max-width: 800px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      font-size: 32px;
+      margin-bottom: 10px;
+    }
+
+    .subtitle {
+      color: #8899a6;
+      margin-bottom: 40px;
+    }
+
+    .section {
+      background: #192734;
+      border-radius: 12px;
+      padding: 30px;
+      margin-bottom: 30px;
+      border: 1px solid #38444d;
+    }
+
+    .section h2 {
+      margin-top: 0;
+      font-size: 20px;
+      margin-bottom: 20px;
+      color: #1da1f2;
+    }
+
+    .setting {
+      margin-bottom: 25px;
+    }
+
+    .setting:last-child {
+      margin-bottom: 0;
+    }
+
+    label {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+
+    .description {
+      font-size: 13px;
+      color: #8899a6;
+      margin-top: 5px;
+    }
+
+    select, input[type="text"], input[type="number"] {
+      width: 100%;
+      padding: 12px;
+      background: #15202b;
+      border: 1px solid #38444d;
+      border-radius: 8px;
+      color: #ffffff;
+      font-size: 14px;
+      margin-top: 5px;
+    }
+
+    select:hover, input:hover {
+      border-color: #1da1f2;
+    }
+
+    select:focus, input:focus {
+      outline: none;
+      border-color: #1da1f2;
+      box-shadow: 0 0 0 3px rgba(29, 161, 242, 0.1);
+    }
+
+    .button-group {
+      display: flex;
+      gap: 10px;
+      margin-top: 30px;
+    }
+
+    button {
+      padding: 12px 24px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .primary-button {
+      background: #1da1f2;
+      color: white;
+      flex: 1;
+    }
+
+    .primary-button:hover {
+      background: #1a91da;
+    }
+
+    .secondary-button {
+      background: #38444d;
+      color: white;
+      flex: 1;
+    }
+
+    .secondary-button:hover {
+      background: #4a5661;
+    }
+
+    .alert {
+      padding: 15px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      display: none;
+    }
+
+    .alert.success {
+      background: rgba(29, 161, 242, 0.1);
+      border: 1px solid #1da1f2;
+      color: #1da1f2;
+    }
+
+    .patterns-list {
+      background: #15202b;
+      border: 1px solid #38444d;
+      border-radius: 8px;
+      padding: 15px;
+      font-family: 'Monaco', 'Courier New', monospace;
+      font-size: 12px;
+      max-height: 300px;
+      overflow-y: auto;
+      margin-top: 10px;
+    }
+
+    .pattern-item {
+      padding: 8px;
+      margin-bottom: 5px;
+      background: rgba(29, 161, 242, 0.05);
+      border-radius: 4px;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 20px;
+    }
+
+    .stat-card {
+      background: #15202b;
+      padding: 20px;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .stat-number {
+      font-size: 32px;
+      font-weight: 700;
+      color: #1da1f2;
+      margin-bottom: 5px;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: #8899a6;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    /* Account table styles */
+    .accounts-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 15px;
+    }
+
+    .accounts-table th,
+    .accounts-table td {
+      padding: 12px;
+      text-align: left;
+      border-bottom: 1px solid #38444d;
+    }
+
+    .accounts-table th {
+      background: #15202b;
+      color: #8899a6;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .accounts-table tbody tr:hover {
+      background: rgba(29, 161, 242, 0.05);
+    }
+
+    .score-badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .score-high {
+      background: rgba(229, 62, 62, 0.2);
+      color: #fc8181;
+    }
+
+    .score-medium {
+      background: rgba(237, 137, 54, 0.2);
+      color: #f6ad55;
+    }
+
+    .score-low {
+      background: rgba(72, 187, 120, 0.2);
+      color: #68d391;
+    }
+
+    .confidence-badge {
+      font-size: 10px;
+      color: #8899a6;
+      text-transform: uppercase;
+    }
+
+    .action-btn {
+      background: transparent;
+      border: 1px solid #38444d;
+      color: #8899a6;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .action-btn:hover {
+      border-color: #1da1f2;
+      color: #1da1f2;
+    }
+
+    .action-btn.whitelist {
+      border-color: #48bb78;
+      color: #48bb78;
+    }
+
+    .action-btn.blacklist {
+      border-color: #fc8181;
+      color: #fc8181;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 40px;
+      color: #8899a6;
+    }
+
+    .empty-state-icon {
+      font-size: 48px;
+      margin-bottom: 15px;
+    }
+
+    .tab-buttons {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .tab-btn {
+      padding: 8px 16px;
+      background: transparent;
+      border: 1px solid #38444d;
+      color: #8899a6;
+      border-radius: 20px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tab-btn.active {
+      background: #1da1f2;
+      border-color: #1da1f2;
+      color: white;
+    }
+
+    .tab-btn:hover:not(.active) {
+      border-color: #1da1f2;
+      color: #1da1f2;
+    }
+  </style>
+</head>
+<body>
+  <h1>🛑 Slop Stopper</h1>
+  <p class="subtitle">Advanced Settings & Pattern Management</p>
+
+  <div class="alert success" id="saveAlert">
+    Settings saved successfully!
+  </div>
+
+  <div class="section">
+    <h2>⚙️ General Settings</h2>
+    
+    <div class="setting">
+      <label for="sensitivity">Detection Sensitivity</label>
+      <select id="sensitivity">
+        <option value="low">Low - Only catches very obvious AI slop</option>
+        <option value="medium" selected>Medium - Balanced detection</option>
+        <option value="high">High - Aggressive filtering (may have false positives)</option>
+      </select>
+      <p class="description">Adjust how aggressively the extension filters content. Higher sensitivity may catch more slop but might also remove some human-written content.</p>
+    </div>
+
+    <div class="setting">
+      <label>
+        <input type="checkbox" id="showStats" checked> Show statistics badge
+      </label>
+      <p class="description">Display the count of removed slop in the extension icon.</p>
+    </div>
+
+    <div class="setting">
+      <label>
+        <input type="checkbox" id="enabled" checked> Extension enabled
+      </label>
+      <p class="description">Turn the extension on or off globally.</p>
+    </div>
+
+    <div class="setting">
+      <label for="displayMode">Display Mode</label>
+      <select id="displayMode">
+        <option value="collapsed" selected>Collapsed Card - Show notification with expand option</option>
+        <option value="hidden">Completely Hidden - Remove from view entirely</option>
+      </select>
+      <p class="description">Choose how detected AI content is displayed. Collapsed mode shows a clickable card that lets you reveal the tweet if needed.</p>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>🎯 Detection Patterns</h2>
+    
+    <div class="setting">
+      <label>High-Confidence AI Patterns</label>
+      <p class="description">Phrases that almost always indicate AI-generated content:</p>
+      <div class="patterns-list" id="highPatterns">
+        <div class="pattern-item">"delve into"</div>
+        <div class="pattern-item">"it's important to note"</div>
+        <div class="pattern-item">"in today's digital age"</div>
+        <div class="pattern-item">"multifaceted approach"</div>
+        <div class="pattern-item">"navigate the complex"</div>
+        <div class="pattern-item">"tapestry of"</div>
+        <div class="pattern-item">"realm of"</div>
+        <div class="pattern-item">Excessive em dashes (—)</div>
+      </div>
+    </div>
+
+    <div class="setting">
+      <label>Detection Features</label>
+      <p class="description">The extension also analyzes:</p>
+      <ul style="color: #8899a6; font-size: 13px; margin-top: 10px;">
+        <li>Sentence structure uniformity (AI tends to write very uniform sentences)</li>
+        <li>Hedging language overuse ("may," "might," "could," "perhaps")</li>
+        <li>Excessive formatting (numbered lists, bullet points in tweets)</li>
+        <li>Corporate buzzword density</li>
+        <li>Em dash abuse</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>📊 Statistics</h2>
+    <p class="description">Total statistics across all sessions (since installation)</p>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-number" id="totalScanned">0</div>
+        <div class="stat-label">Tweets Scanned</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-number" id="totalRemoved">0</div>
+        <div class="stat-label">Slop Removed</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-number" id="filterRate">0%</div>
+        <div class="stat-label">Filter Rate</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>👤 Account Reputation</h2>
+    <p class="description">The extension tracks which accounts frequently post AI-generated content. Accounts with high AI scores are filtered more aggressively.</p>
+
+    <div class="tab-buttons">
+      <button class="tab-btn active" data-tab="flagged">Flagged Accounts</button>
+      <button class="tab-btn" data-tab="whitelist">Whitelist</button>
+      <button class="tab-btn" data-tab="blacklist">Blacklist</button>
+    </div>
+
+    <div id="flaggedTab" class="tab-content">
+      <div id="accountsList">
+        <div class="empty-state">
+          <div class="empty-state-icon">📊</div>
+          <p>No accounts tracked yet</p>
+          <p style="font-size: 12px;">Browse Twitter to start building account reputation data</p>
+        </div>
+      </div>
+    </div>
+
+    <div id="whitelistTab" class="tab-content" style="display: none;">
+      <p class="description">Whitelisted accounts will never be filtered, regardless of their content.</p>
+      <div class="setting" style="margin-top: 15px;">
+        <input type="text" id="whitelistInput" placeholder="Enter username (without @)">
+        <button class="secondary-button" id="addWhitelist" style="margin-top: 10px;">Add to Whitelist</button>
+      </div>
+      <div id="whitelistList" style="margin-top: 15px;"></div>
+    </div>
+
+    <div id="blacklistTab" class="tab-content" style="display: none;">
+      <p class="description">Blacklisted accounts will always be filtered, regardless of detection score.</p>
+      <div class="setting" style="margin-top: 15px;">
+        <input type="text" id="blacklistInput" placeholder="Enter username (without @)">
+        <button class="secondary-button" id="addBlacklist" style="margin-top: 10px;">Add to Blacklist</button>
+      </div>
+      <div id="blacklistList" style="margin-top: 15px;"></div>
+    </div>
+
+    <div class="button-group" style="margin-top: 20px;">
+      <button class="secondary-button" id="clearAccountData">Clear All Account Data</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>🔧 Advanced</h2>
+    
+    <div class="setting">
+      <button class="secondary-button" id="resetStats">Reset Statistics</button>
+      <p class="description">Clear all stored statistics and start fresh.</p>
+    </div>
+
+    <div class="setting">
+      <button class="secondary-button" id="exportData">Export Removed Tweets Log</button>
+      <p class="description">Download a log of detected slop for analysis (coming soon).</p>
+    </div>
+  </div>
+
+  <div class="button-group">
+    <button class="primary-button" id="saveButton">Save Settings</button>
+    <button class="secondary-button" id="resetButton">Reset to Defaults</button>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>
