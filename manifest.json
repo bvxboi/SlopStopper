@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Slop Stopper",
   "version": "1.0.0",
-  "description": "Remove AI-generated content from your Twitter feed",
+  "description": "Remove AI-generated content from your Twitter and LinkedIn feeds",
   "permissions": [
     "storage"
   ],
@@ -10,7 +10,9 @@
     "https://twitter.com/*",
     "https://x.com/*",
     "https://*.twitter.com/*",
-    "https://*.x.com/*"
+    "https://*.x.com/*",
+    "https://www.linkedin.com/*",
+    "https://*.linkedin.com/*"
   ],
   "content_scripts": [
     {
@@ -23,6 +25,15 @@
         "http://x.com/*"
       ],
       "js": ["scripts/detector.js", "scripts/content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.linkedin.com/*",
+        "https://*.linkedin.com/*"
+      ],
+      "js": ["scripts/detector.js", "scripts/content-linkedin.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }

@@ -14,19 +14,22 @@ async function loadData() {
   const stored = await chrome.storage.sync.get(['enabled', 'sensitivity', 'showStats']);
   settings = { ...settings, ...stored };
 
-  // Load account scores
-  const localData = await chrome.storage.local.get(['accountScores', 'stats']);
+  // Load account scores and stored stats
+  const localData = await chrome.storage.local.get(['accountScores', 'twitterStats', 'linkedinStats']);
   if (localData.accountScores) {
     accountScores = localData.accountScores;
   }
 
-  // Update UI
-  updateUI();
+  // Update UI with stored stats first
+  updateStats({
+    twitterStats: localData.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() },
+    linkedinStats: localData.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() }
+  });
   updateAccountsSummary();
 
-  // Get stats from active tab
+  // Get stats from active tab if on Twitter or LinkedIn
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && (tab.url.includes('twitter.com') || tab.url.includes('x.com'))) {
+  if (tab && tab.url && (tab.url.includes('twitter.com') || tab.url.includes('x.com') || tab.url.includes('linkedin.com'))) {
     try {
       chrome.tabs.sendMessage(tab.id, { action: 'getStats' }, (response) => {
         if (chrome.runtime.lastError) {
@@ -34,7 +37,18 @@ async function loadData() {
           return;
         }
         if (response) {
-          updateStats(response);
+          // Merge live stats with stored stats
+          if (response.platform === 'twitter') {
+            updateStats({
+              twitterStats: response,
+              linkedinStats: localData.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() }
+            });
+          } else if (response.platform === 'linkedin') {
+            updateStats({
+              twitterStats: localData.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() },
+              linkedinStats: response
+            });
+          }
           if (response.accountScores) {
             accountScores = response.accountScores;
             updateAccountsSummary();
@@ -60,12 +74,18 @@ function updateUI() {
 }
 
 function updateStats(stats) {
-  document.getElementById('tweetsScanned').textContent = (stats.tweetsScanned || 0).toLocaleString();
-  document.getElementById('slopRemoved').textContent = (stats.slopDetected || 0).toLocaleString();
+  const twitterStats = stats.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() };
+  const linkedinStats = stats.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() };
 
-  // Calculate session time
-  const sessionStart = stats.sessionStart || Date.now();
-  const sessionMinutes = Math.floor((Date.now() - sessionStart) / 60000);
+  document.getElementById('tweetsScanned').textContent = (twitterStats.tweetsScanned || 0).toLocaleString();
+  document.getElementById('postsScanned').textContent = (linkedinStats.postsScanned || 0).toLocaleString();
+
+  const totalSlop = (twitterStats.slopDetected || 0) + (linkedinStats.slopDetected || 0);
+  document.getElementById('slopRemoved').textContent = totalSlop.toLocaleString();
+
+  // Calculate session time using the earliest session start
+  const earliestStart = Math.min(twitterStats.sessionStart || Date.now(), linkedinStats.sessionStart || Date.now());
+  const sessionMinutes = Math.floor((Date.now() - earliestStart) / 60000);
   document.getElementById('sessionTime').textContent =
     sessionMinutes < 60 ? `${sessionMinutes}m` : `${Math.floor(sessionMinutes / 60)}h ${sessionMinutes % 60}m`;
 }

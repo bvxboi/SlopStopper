@@ -173,3 +173,33 @@ body.slop-hide-mode [data-slop-detected="true"] {
               margin 0.2s ease-out,
               padding 0.2s ease-out !important;
 }
+
+/* Report as AI button */
+.slop-report-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 4px 8px;
+  border-radius: 50%;
+  opacity: 0.4;
+  transition: all 0.15s ease;
+  margin-left: 4px;
+}
+
+.slop-report-btn:hover {
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.1);
+  transform: scale(1.1);
+}
+
+.slop-report-btn.reported {
+  opacity: 1;
+  color: #10b981;
+  cursor: default;
+}
+
+.slop-report-btn.reported:hover {
+  background: transparent;
+  transform: none;
+}

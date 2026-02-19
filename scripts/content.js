@@ -12,7 +12,8 @@ class TwitterSlopStopper {
     this.stats = {
       tweetsScanned: 0,
       slopDetected: 0,
-      sessionStart: Date.now()
+      sessionStart: Date.now(),
+      platform: 'twitter'
     };
     this.config = {
       sensitivity: 'medium',
@@ -204,6 +205,9 @@ class TwitterSlopStopper {
     const username = this.extractUsername(article);
     this.stats.tweetsScanned++;
 
+    // Add "Report as AI" button to all tweets
+    this.addReportButton(article, text, username);
+
     // Check whitelist - skip if whitelisted
     if (username && this.whitelist.includes(username.toLowerCase())) {
       return;
@@ -333,8 +337,8 @@ class TwitterSlopStopper {
     const container = this.findTweetContainer(article);
     if (!container) return;
 
-    // Create collapsed card
-    const card = this.createCollapsedCard(username, analysis, article);
+    // Create collapsed card — pass container so Show/Hide toggles the right element
+    const card = this.createCollapsedCard(username, analysis, container);
     container.parentNode.insertBefore(card, container);
 
     // Apply display mode
@@ -357,7 +361,7 @@ class TwitterSlopStopper {
     return current;
   }
 
-  createCollapsedCard(username, analysis, originalArticle) {
+  createCollapsedCard(username, analysis, tweetContainer) {
     const card = document.createElement('div');
     card.className = 'slop-collapsed-card';
     card.setAttribute('data-slop-card', 'true');
@@ -378,16 +382,17 @@ class TwitterSlopStopper {
       </div>
     `;
 
-    // Handle expand/collapse
+    // Handle expand/collapse — toggle the container (outermost wrapper) so the
+    // full tweet cell appears/disappears regardless of inner DOM structure
     const expandBtn = card.querySelector('.slop-expand-btn');
     expandBtn.addEventListener('click', () => {
       const isExpanded = card.classList.toggle('expanded');
       expandBtn.textContent = isExpanded ? 'Hide' : 'Show';
-      originalArticle.style.display = isExpanded ? '' : 'none';
+      tweetContainer.style.display = isExpanded ? '' : 'none';
     });
 
-    // Initially hide the original article
-    originalArticle.style.display = 'none';
+    // Initially hide the tweet container
+    tweetContainer.style.display = 'none';
 
     return card;
   }
@@ -407,7 +412,7 @@ class TwitterSlopStopper {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       try {
         await chrome.storage.local.set({
-          stats: this.stats,
+          twitterStats: this.stats,
           accountScores: this.accountScores
         });
       } catch (e) {
@@ -422,6 +427,76 @@ class TwitterSlopStopper {
       clearTimeout(timer);
       timer = setTimeout(() => fn.apply(this, args), delay);
     };
+  }
+
+  addReportButton(article, text, username) {
+    // Don't add if already has a report button
+    if (article.querySelector('.slop-report-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.className = 'slop-report-btn';
+    btn.textContent = '🚩';
+    btn.title = 'Report as AI-generated';
+
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      await this.reportTweet(text, username, article);
+      btn.textContent = '✓';
+      btn.classList.add('reported');
+      btn.title = 'Reported - thanks!';
+    });
+
+    // Find action bar to append to, or append to article
+    const actionBar = article.querySelector('[role="group"]');
+    if (actionBar) {
+      actionBar.appendChild(btn);
+    } else {
+      article.style.position = 'relative';
+      btn.style.position = 'absolute';
+      btn.style.top = '8px';
+      btn.style.right = '8px';
+      article.appendChild(btn);
+    }
+  }
+
+  async reportTweet(text, username, article) {
+    // Get current analysis to see what was/wasn't detected
+    const analysis = this.detector.analyze(text);
+
+    const report = {
+      text: text,
+      username: username || 'unknown',
+      timestamp: Date.now(),
+      url: window.location.href,
+      currentAnalysis: {
+        score: analysis.score,
+        threshold: analysis.threshold,
+        wasDetected: analysis.isSlop,
+        signals: analysis.signals
+      }
+    };
+
+    // Load existing reports and add new one
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const result = await chrome.storage.local.get(['reportedTweets']);
+      const reports = result.reportedTweets || [];
+      reports.push(report);
+
+      // Keep last 100 reports
+      if (reports.length > 100) {
+        reports.shift();
+      }
+
+      await chrome.storage.local.set({ reportedTweets: reports });
+      console.log('[SlopStopper] Tweet reported:', report);
+    }
+
+    // Feed the flag back into account reputation so future tweets from this
+    // account are easier to catch
+    if (username && username !== 'unknown') {
+      this.updateAccountScore(username, true);
+    }
   }
 }
 
