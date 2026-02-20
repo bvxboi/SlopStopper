@@ -1,5 +1,12 @@
-// Slop Stopper - Content Script
-// Monitors Twitter feed and flags AI-generated content using compliant methods
+// Slop Stopper - Twitter/X Content Script
+// Monitors the Twitter feed and flags AI-generated content
+
+// --- Timing / observer constants ---
+const SAVE_INTERVAL_MS       = 30000; // how often stats are persisted to storage
+const DEBOUNCE_MS            = 500;   // mutation observer debounce
+const OBSERVER_ROOT_MARGIN   = '100px'; // pre-load buffer for IntersectionObserver
+const INIT_DELAY_MS          = 1500;  // wait for page to settle before first scan
+const ACCOUNT_RETENTION_DAYS = 30;   // days before an unseen account is pruned
 
 class TwitterSlopStopper {
   constructor() {
@@ -34,10 +41,10 @@ class TwitterSlopStopper {
 
     this.detector = new SlopDetector(this.config);
 
-    // Initial scan with delay to let page settle
-    setTimeout(() => this.setupObserver(), 1500);
+    // Wait for the page to settle before scanning
+    setTimeout(() => this.setupObserver(), INIT_DELAY_MS);
 
-    // Listen for config updates
+    // React to config changes from popup/options
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       chrome.storage.onChanged.addListener((changes) => {
         if (changes.config) {
@@ -54,7 +61,7 @@ class TwitterSlopStopper {
       });
     }
 
-    // Listen for messages from popup
+    // Respond to stat requests from the popup
     if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (request.action === 'getStats') {
@@ -64,8 +71,8 @@ class TwitterSlopStopper {
       });
     }
 
-    // Save stats periodically (less frequent)
-    setInterval(() => this.saveStats(), 30000);
+    // Persist stats periodically
+    setInterval(() => this.saveStats(), SAVE_INTERVAL_MS);
   }
 
   async loadConfig() {
@@ -100,9 +107,9 @@ class TwitterSlopStopper {
   }
 
   cleanOldAccounts() {
-    const thirtyDaysAgo = Date.now() - (30 * 24 * 60 * 60 * 1000);
+    const cutoff = Date.now() - (ACCOUNT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
     for (const username of Object.keys(this.accountScores)) {
-      if (this.accountScores[username].lastSeen < thirtyDaysAgo) {
+      if (this.accountScores[username].lastSeen < cutoff) {
         delete this.accountScores[username];
       }
     }
@@ -125,23 +132,21 @@ class TwitterSlopStopper {
   setupObserver() {
     if (!this.config.enabled) return;
 
-    // Use IntersectionObserver - only process tweets when visible
+    // Only process tweets when they scroll into view
     this.intersectionObserver = new IntersectionObserver(
       (entries) => this.handleIntersection(entries),
       {
         root: null,
-        rootMargin: '100px', // Small buffer for smoother experience
+        rootMargin: OBSERVER_ROOT_MARGIN,
         threshold: 0.1
       }
     );
 
-    // Observe existing tweets
     this.observeNewTweets();
 
-    // Use a lightweight MutationObserver just to detect new articles
-    // (not for processing - just for observing them)
+    // Lightweight MutationObserver just to detect new articles in the feed
     const mutationObserver = new MutationObserver(
-      this.debounce(() => this.observeNewTweets(), 500)
+      this.debounce(() => this.observeNewTweets(), DEBOUNCE_MS)
     );
 
     mutationObserver.observe(document.body, {
@@ -151,9 +156,8 @@ class TwitterSlopStopper {
   }
 
   observeNewTweets() {
-    // Use generic article selector - more resilient than data-testid
+    // Generic article selector — more resilient than data-testid
     const articles = document.querySelectorAll('article');
-
     articles.forEach(article => {
       if (!this.processedTweets.has(article)) {
         this.intersectionObserver.observe(article);
@@ -178,16 +182,14 @@ class TwitterSlopStopper {
 
   scheduleBatchProcess() {
     if (this.debounceTimer) return;
-
     this.debounceTimer = setTimeout(() => {
       this.processBatch();
       this.debounceTimer = null;
-    }, 500);
+    }, DEBOUNCE_MS);
   }
 
   processBatch() {
     const tweets = this.pendingTweets.splice(0, this.pendingTweets.length);
-
     tweets.forEach(article => {
       if (!this.processedTweets.has(article)) {
         this.processedTweets.add(article);
@@ -196,6 +198,10 @@ class TwitterSlopStopper {
     });
   }
 
+  /**
+   * Run detection on a single tweet article element.
+   * @param {HTMLElement} article
+   */
   processTweet(article) {
     if (!this.config.enabled) return;
 
@@ -205,15 +211,13 @@ class TwitterSlopStopper {
     const username = this.extractUsername(article);
     this.stats.tweetsScanned++;
 
-    // Add "Report as AI" button to all tweets
+    // Add manual report button to every tweet
     this.addReportButton(article, text, username);
 
-    // Check whitelist - skip if whitelisted
-    if (username && this.whitelist.includes(username.toLowerCase())) {
-      return;
-    }
+    // Whitelisted accounts are never filtered
+    if (username && this.whitelist.includes(username.toLowerCase())) return;
 
-    // Check blacklist - always flag if blacklisted
+    // Blacklisted accounts are always filtered
     if (username && this.blacklist.includes(username.toLowerCase())) {
       this.stats.slopDetected++;
       this.flagTweet(article, username, {
@@ -224,17 +228,11 @@ class TwitterSlopStopper {
       return;
     }
 
-    // Get account reputation adjustment
     const accountData = username ? this.accountScores[username] : null;
     const thresholdAdjustment = this.getThresholdAdjustment(accountData);
-
-    // Analyze with account context
     const analysis = this.detector.analyze(text, thresholdAdjustment);
 
-    // Update account tracking
-    if (username) {
-      this.updateAccountScore(username, analysis.isSlop);
-    }
+    if (username) this.updateAccountScore(username, analysis.isSlop);
 
     if (analysis.isSlop) {
       this.stats.slopDetected++;
@@ -243,33 +241,28 @@ class TwitterSlopStopper {
   }
 
   extractTweetText(article) {
-    // Try multiple approaches for resilience
+    // Primary: look for language-tagged containers
     const textContainers = article.querySelectorAll('[lang]');
     for (const container of textContainers) {
       const text = container.textContent?.trim();
-      if (text && text.length > 20) {
-        return text;
-      }
+      if (text && text.length > 20) return text;
     }
 
     // Fallback: look for the main text area
     const divs = article.querySelectorAll('div[dir="auto"]');
     for (const div of divs) {
       const text = div.textContent?.trim();
-      if (text && text.length > 50 && !text.includes('·')) {
-        return text;
-      }
+      if (text && text.length > 50 && !text.includes('·')) return text;
     }
 
     return null;
   }
 
   extractUsername(article) {
-    // Look for username in link hrefs
     const links = article.querySelectorAll('a[href^="/"]');
     for (const link of links) {
       const href = link.getAttribute('href');
-      // Username links are like /username (without /status/)
+      // Username links are /username — exclude status, search, and hashtag URLs
       if (href && !href.includes('/status/') && !href.includes('/i/') &&
           !href.includes('/search') && !href.includes('/hashtag')) {
         const match = href.match(/^\/([a-zA-Z0-9_]+)$/);
@@ -282,19 +275,13 @@ class TwitterSlopStopper {
   }
 
   getThresholdAdjustment(accountData) {
-    if (!accountData || accountData.confidence === 'low') {
-      return 0; // No adjustment for new/unknown accounts
-    }
+    if (!accountData || accountData.confidence === 'low') return 0;
 
-    // High slop accounts get stricter threshold (negative = easier to flag)
-    if (accountData.slopScore > 0.7) {
-      return -10;
-    }
+    // High-slop accounts: lower threshold (easier to flag)
+    if (accountData.slopScore > 0.7) return -10;
 
-    // Low slop accounts get lenient threshold (positive = harder to flag)
-    if (accountData.slopScore < 0.2 && accountData.confidence === 'high') {
-      return 10;
-    }
+    // Low-slop, high-confidence accounts: raise threshold (harder to flag)
+    if (accountData.slopScore < 0.2 && accountData.confidence === 'high') return 10;
 
     return 0;
   }
@@ -312,46 +299,42 @@ class TwitterSlopStopper {
 
     const account = this.accountScores[username];
     account.tweetsAnalyzed++;
-    if (isSlop) {
-      account.slopDetected++;
-    }
+    if (isSlop) account.slopDetected++;
     account.slopScore = account.slopDetected / account.tweetsAnalyzed;
     account.lastSeen = Date.now();
 
-    // Update confidence level
     if (account.tweetsAnalyzed >= 15) {
       account.confidence = 'high';
     } else if (account.tweetsAnalyzed >= 5) {
       account.confidence = 'medium';
     }
-
-    // Save periodically (debounced by saveStats interval)
   }
 
+  /**
+   * Insert the collapsed detection card before the tweet container.
+   * @param {HTMLElement} article
+   * @param {string|null} username
+   * @param {{ isSlop: boolean, confidence: number, signals: string[] }} analysis
+   */
   flagTweet(article, username, analysis) {
-    // Mark the tweet as detected
     article.setAttribute('data-slop-detected', 'true');
     article.setAttribute('data-slop-confidence', analysis.confidence.toString());
 
-    // Find the container to insert our collapsed card before
     const container = this.findTweetContainer(article);
     if (!container) return;
 
-    // Create collapsed card — pass container so Show/Hide toggles the right element
     const card = this.createCollapsedCard(username, analysis, container);
     container.parentNode.insertBefore(card, container);
 
-    // Apply display mode
     if (this.config.displayMode === 'hidden') {
       card.style.display = 'none';
     }
   }
 
   findTweetContainer(article) {
-    // Walk up to find the cell container
+    // Walk up to find the outermost single-child wrapper (the tweet cell)
     let current = article;
     while (current && current !== document.body) {
-      // Twitter wraps tweets in various containers
       if (current.parentElement?.children.length === 1) {
         current = current.parentElement;
       } else {
@@ -382,8 +365,7 @@ class TwitterSlopStopper {
       </div>
     `;
 
-    // Handle expand/collapse — toggle the container (outermost wrapper) so the
-    // full tweet cell appears/disappears regardless of inner DOM structure
+    // Show/Hide toggles the tweet container so the full cell appears/disappears
     const expandBtn = card.querySelector('.slop-expand-btn');
     expandBtn.addEventListener('click', () => {
       const isExpanded = card.classList.toggle('expanded');
@@ -391,7 +373,7 @@ class TwitterSlopStopper {
       tweetContainer.style.display = isExpanded ? '' : 'none';
     });
 
-    // Initially hide the tweet container
+    // Initially hide the tweet
     tweetContainer.style.display = 'none';
 
     return card;
@@ -400,11 +382,7 @@ class TwitterSlopStopper {
   updateDisplayMode() {
     const cards = document.querySelectorAll('.slop-collapsed-card');
     cards.forEach(card => {
-      if (this.config.displayMode === 'hidden') {
-        card.style.display = 'none';
-      } else {
-        card.style.display = '';
-      }
+      card.style.display = this.config.displayMode === 'hidden' ? 'none' : '';
     });
   }
 
@@ -416,7 +394,7 @@ class TwitterSlopStopper {
           accountScores: this.accountScores
         });
       } catch (e) {
-        // Silently fail - not critical
+        // Stats persistence is non-critical; ignore storage errors
       }
     }
   }
@@ -429,8 +407,13 @@ class TwitterSlopStopper {
     };
   }
 
+  /**
+   * Append a manual "Report as AI" flag button to the tweet's action bar.
+   * @param {HTMLElement} article
+   * @param {string} text
+   * @param {string|null} username
+   */
   addReportButton(article, text, username) {
-    // Don't add if already has a report button
     if (article.querySelector('.slop-report-btn')) return;
 
     const btn = document.createElement('button');
@@ -447,11 +430,11 @@ class TwitterSlopStopper {
       btn.title = 'Reported - thanks!';
     });
 
-    // Find action bar to append to, or append to article
     const actionBar = article.querySelector('[role="group"]');
     if (actionBar) {
       actionBar.appendChild(btn);
     } else {
+      // Fallback: absolute position in top-right corner of article
       article.style.position = 'relative';
       btn.style.position = 'absolute';
       btn.style.top = '8px';
@@ -460,12 +443,17 @@ class TwitterSlopStopper {
     }
   }
 
-  async reportTweet(text, username, article) {
-    // Get current analysis to see what was/wasn't detected
+  /**
+   * Save a user-flagged report to local storage and feed the flag back into
+   * account reputation so future tweets from this account are easier to catch.
+   * @param {string} text
+   * @param {string|null} username
+   */
+  async reportTweet(text, username) {
     const analysis = this.detector.analyze(text);
 
     const report = {
-      text: text,
+      text,
       username: username || 'unknown',
       timestamp: Date.now(),
       url: window.location.href,
@@ -477,23 +465,16 @@ class TwitterSlopStopper {
       }
     };
 
-    // Load existing reports and add new one
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       const result = await chrome.storage.local.get(['reportedTweets']);
       const reports = result.reportedTweets || [];
       reports.push(report);
-
-      // Keep last 100 reports
-      if (reports.length > 100) {
-        reports.shift();
-      }
-
+      if (reports.length > 100) reports.shift(); // keep last 100
       await chrome.storage.local.set({ reportedTweets: reports });
       console.log('[SlopStopper] Tweet reported:', report);
     }
 
-    // Feed the flag back into account reputation so future tweets from this
-    // account are easier to catch
+    // User flagging counts as a positive detection for account reputation
     if (username && username !== 'unknown') {
       this.updateAccountScore(username, true);
     }

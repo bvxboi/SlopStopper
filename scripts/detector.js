@@ -1,11 +1,45 @@
 // Slop Stopper - Detection Engine
-// Analyzes tweet content for AI-generated patterns
+// Analyzes tweet/post content for AI-generated patterns
+
+// --- Scoring weights ---
+const SCORE_PHRASE_MATCH    = 15; // telltale AI phrases
+const SCORE_NEGATION        = 12; // "no X just Y" hustle structure
+const SCORE_HUSTLE_TERM     = 4;  // per hustle term (when 2+ present)
+const SCORE_ARTICLE_DROP    = 8;  // article-dropping pattern
+const SCORE_ASYNDETON       = 10; // abstract noun asyndeton
+const SCORE_TIGHT_EDGES     = 8;  // trading/hustle jargon
+const SCORE_NEGATION_COMBO  = 10; // bonus for negation + hustle together
+const SCORE_EM_DASH         = 5;  // per em dash (when above threshold)
+const SCORE_HEDGING         = 3;  // per hedging word (when above threshold)
+const SCORE_NUMBERED_LIST   = 10; // numbered list structure
+const SCORE_FORMALITY       = 8;  // per formal marker
+const SCORE_MOTIVATIONAL    = 10; // per motivational fluff match (capped at 2)
+const SCORE_ENGAGEMENT_BAIT = 12; // engagement bait hook (counted once)
+const SCORE_STARTUP_ADVICE  = 8;  // per startup advice match (capped at 3)
+const SCORE_CUSTOM_PATTERN  = 20; // user-defined custom patterns
+
+// --- Variance thresholds ---
+const VARIANCE_TIGHT_SCORE  = 15; // stdDev < 3 with 4+ sentences
+const VARIANCE_LOOSE_SCORE  = 10; // stdDev < 5 with 4+ sentences
+const VARIANCE_TIGHT_STD    = 3;
+const VARIANCE_LOOSE_STD    = 5;
+const VARIANCE_MIN_SENTENCES = 4;
+
+// --- Detection thresholds by sensitivity ---
+const THRESHOLDS = {
+  low:    { score: 40, emDashCount: 4, hedgingCount: 6 },
+  medium: { score: 30, emDashCount: 3, hedgingCount: 4 },
+  high:   { score: 20, emDashCount: 2, hedgingCount: 3 }
+};
+
+// --- Minimum text length to analyze ---
+const MIN_TEXT_LENGTH = 50;
 
 class SlopDetector {
   constructor(config = {}) {
     this.sensitivity = config.sensitivity || 'medium';
     this.customPatterns = config.customPatterns || [];
-    
+
     // Common AI writing patterns
     this.patterns = {
       // Telltale phrases
@@ -60,32 +94,30 @@ class SlopDetector {
 
       // Article-dropping with abstract nouns (AI style)
       // "just constant execution" instead of "just a constant execution"
-      // "pure automation" instead of "pure automation systems"
       articleDropping: [
         /\bjust\s+(?:constant|pure|raw|real|true|steady)\s+\w+(?:ing|tion|ence|ance)\b/i,
         /\b(?:pure|raw|real)\s+(?:execution|discipline|consistency|automation|compounding)\b/i
       ],
 
-      // Asyndeton pattern: multiple abstract nouns/concepts separated by "and" without articles
+      // Asyndeton pattern: multiple abstract nouns without articles
       // "automation discipline and compounding" instead of "automation, discipline, and compounding"
-      // Also catches comma-spliced abstract concepts
       asyndetonAbstracts: /\b(?:automation|discipline|consistency|execution|compounding|leverage|focus|grit|hustle|grind)\s+(?:and|,)\s+(?:automation|discipline|consistency|execution|compounding|leverage|focus|grit|hustle|grind)\b/i,
 
       // "Tight X" pattern common in AI trading/hustle content
       tightEdges: /\btight\s+(?:edges?|spreads?|margins?|stops?|risk)\b/i,
-      
+
       // Em dash overuse (—)
       emDash: /—/g,
-      
+
       // Excessive formal hedging
       hedging: [
         /\b(?:however|nevertheless|nonetheless|furthermore|moreover|additionally)\b/gi,
         /\b(?:arguably|certainly|undoubtedly|indeed|in fact)\b/gi
       ],
-      
+
       // Numbered list structure (common in AI responses)
       numberedLists: /^\d+[\.)]\s+.+\n\d+[\.)]\s+.+/m,
-      
+
       // Excessive use of colons for explanations
       colonExplanations: /:\s*\n/g,
 
@@ -131,22 +163,39 @@ class SlopDetector {
         /\b(?:solopreneur|bootstrapped|indie\s+hacker)\b/i,
       ],
     };
-    
-    this.thresholds = {
-      low: { score: 40, emDashCount: 4, hedgingCount: 6 },
-      medium: { score: 30, emDashCount: 3, hedgingCount: 4 },
-      high: { score: 20, emDashCount: 2, hedgingCount: 3 }
-    };
+
+    this.thresholds = THRESHOLDS;
   }
-  
+
   /**
-   * Main detection method
-   * @param {string} text - Tweet text content
+   * Score all patterns in a group and add the result to the running score.
+   * @param {string} text - Content to analyze
+   * @param {RegExp[]} patterns - Array of patterns to test
+   * @param {number} pointsPerMatch - Score added per match
+   * @param {number} cap - Maximum number of matches to count (0 = no cap)
+   * @param {string} signalLabel - Label for the signals array
+   * @param {string[]} signals - Signals array to append to
+   * @returns {number} Points scored
+   */
+  scorePatternGroup(text, patterns, pointsPerMatch, cap, signalLabel, signals) {
+    let count = 0;
+    for (const pattern of patterns) {
+      if (pattern.test(text)) count++;
+    }
+    if (count === 0) return 0;
+    const capped = cap > 0 ? Math.min(count, cap) : count;
+    signals.push(`${signalLabel}: ${count} match(es)`);
+    return capped * pointsPerMatch;
+  }
+
+  /**
+   * Analyze content for AI-generation signals.
+   * @param {string} text - Content to analyze
    * @param {number} thresholdAdjustment - Account reputation adjustment (-10 to +10)
-   * @returns {Object} - { isSlop: boolean, confidence: number, signals: Array }
+   * @returns {{ isSlop: boolean, confidence: number, score: number, signals: string[], threshold: number }}
    */
   analyze(text, thresholdAdjustment = 0) {
-    if (!text || text.trim().length < 50) {
+    if (!text || text.trim().length < MIN_TEXT_LENGTH) {
       return { isSlop: false, confidence: 0, signals: [] };
     }
 
@@ -154,156 +203,145 @@ class SlopDetector {
     const signals = [];
     const baseThreshold = this.thresholds[this.sensitivity];
 
-    // Apply account reputation adjustment to threshold
+    // Apply account reputation adjustment to score threshold
     const threshold = {
       ...baseThreshold,
       score: baseThreshold.score + thresholdAdjustment
     };
-    
-    // Check for telltale phrases (highest weight)
+
+    // Telltale AI phrases (highest weight, each match counts)
     for (const pattern of this.patterns.phrases) {
       if (pattern.test(text)) {
-        score += 15;
+        score += SCORE_PHRASE_MATCH;
         signals.push(`Phrase match: ${pattern.source.slice(0, 30)}...`);
       }
     }
 
-    // Check for negation-contrast patterns (hustle/grindset AI style)
+    // Negation-contrast patterns ("no X just Y") — count once even if multiple match
     for (const pattern of this.patterns.negationContrast) {
       if (pattern.test(text)) {
-        score += 12;
+        score += SCORE_NEGATION;
         signals.push('Negation-contrast structure');
-        break; // Only count once even if multiple matches
+        break;
       }
     }
 
-    // Check for hustle term clusters (multiple = more suspicious)
+    // Hustle term clusters — multiple terms together are more suspicious
     let hustleTermCount = 0;
     for (const pattern of this.patterns.hustleTerms) {
       const matches = text.match(pattern);
-      if (matches) {
-        hustleTermCount += matches.length;
-      }
+      if (matches) hustleTermCount += matches.length;
     }
     if (hustleTermCount >= 2) {
-      score += hustleTermCount * 4;
+      score += hustleTermCount * SCORE_HUSTLE_TERM;
       signals.push(`Hustle vocabulary cluster: ${hustleTermCount} terms`);
     }
 
-    // Check for article-dropping patterns
+    // Article-dropping patterns — count once
     for (const pattern of this.patterns.articleDropping) {
       if (pattern.test(text)) {
-        score += 8;
+        score += SCORE_ARTICLE_DROP;
         signals.push('Article-dropping pattern');
         break;
       }
     }
 
-    // Check for asyndeton with abstract concepts
+    // Asyndeton with abstract concepts
     if (this.patterns.asyndetonAbstracts.test(text)) {
-      score += 10;
+      score += SCORE_ASYNDETON;
       signals.push('Abstract concept asyndeton');
     }
 
-    // Check for "tight edges" type patterns
+    // Trading/hustle jargon
     if (this.patterns.tightEdges.test(text)) {
-      score += 8;
+      score += SCORE_TIGHT_EDGES;
       signals.push('Trading/hustle jargon');
     }
 
-    // Bonus for combination of negation-contrast + hustle terms (strong AI signal)
+    // Bonus for negation-contrast + hustle terms together (strong combined signal)
     const hasNegationContrast = this.patterns.negationContrast.some(p => p.test(text));
     if (hasNegationContrast && hustleTermCount >= 1) {
-      score += 10;
+      score += SCORE_NEGATION_COMBO;
       signals.push('Negation-contrast + hustle combo');
     }
-    
-    // Check em dash count
+
+    // Em dash overuse
     const emDashMatches = text.match(this.patterns.emDash);
     const emDashCount = emDashMatches ? emDashMatches.length : 0;
     if (emDashCount >= threshold.emDashCount) {
-      score += emDashCount * 5;
+      score += emDashCount * SCORE_EM_DASH;
       signals.push(`Em dashes: ${emDashCount}`);
     }
-    
-    // Check hedging words (medium weight)
+
+    // Formal hedging words
     let hedgingCount = 0;
     for (const pattern of this.patterns.hedging) {
       const matches = text.match(pattern);
-      if (matches) {
-        hedgingCount += matches.length;
-      }
+      if (matches) hedgingCount += matches.length;
     }
     if (hedgingCount >= threshold.hedgingCount) {
-      score += hedgingCount * 3;
+      score += hedgingCount * SCORE_HEDGING;
       signals.push(`Hedging words: ${hedgingCount}`);
     }
-    
-    // Check for numbered list structure
+
+    // Numbered list structure
     if (this.patterns.numberedLists.test(text)) {
-      score += 10;
+      score += SCORE_NUMBERED_LIST;
       signals.push('Numbered list structure');
     }
-    
-    // Check sentence length variance (AI tends to be more uniform)
+
+    // Sentence length variance (AI tends to write more uniformly)
     const sentenceLengthScore = this.analyzeSentenceLengthVariance(text);
-    if (sentenceLengthScore > 8) {
+    if (sentenceLengthScore > 0) {
       score += sentenceLengthScore;
       signals.push('Uniform sentence length');
     }
-    
-    // Check for excessive formality in casual context
+
+    // Excessive formality in a casual context
     const formalityScore = this.analyzeFormalityMismatch(text);
     if (formalityScore > 0) {
       score += formalityScore;
       signals.push('Excessive formality');
     }
-    
-    // Motivational thought-leader fluff (10 pts per match, capped at 2)
-    let motivationalCount = 0;
-    for (const pattern of this.patterns.motivationalFluff) {
-      if (pattern.test(text)) motivationalCount++;
-    }
-    if (motivationalCount > 0) {
-      score += Math.min(motivationalCount, 2) * 10;
-      signals.push(`Motivational fluff: ${motivationalCount} match(es)`);
-    }
 
-    // Engagement bait hooks (12 pts, counted once)
+    // Motivational thought-leader fluff (capped at 2 matches)
+    score += this.scorePatternGroup(
+      text, this.patterns.motivationalFluff,
+      SCORE_MOTIVATIONAL, 2, 'Motivational fluff', signals
+    );
+
+    // Engagement bait hooks (counted once)
     for (const pattern of this.patterns.engagementBait) {
       if (pattern.test(text)) {
-        score += 12;
+        score += SCORE_ENGAGEMENT_BAIT;
         signals.push('Engagement bait hook');
         break;
       }
     }
 
-    // Generic startup/productivity advice (8 pts per match, capped at 3)
-    let startupCount = 0;
-    for (const pattern of this.patterns.startupAdvice) {
-      if (pattern.test(text)) startupCount++;
-    }
-    if (startupCount > 0) {
-      score += Math.min(startupCount, 3) * 8;
-      signals.push(`Startup/productivity advice: ${startupCount} match(es)`);
-    }
+    // Startup/productivity advice (capped at 3 matches)
+    score += this.scorePatternGroup(
+      text, this.patterns.startupAdvice,
+      SCORE_STARTUP_ADVICE, 3, 'Startup/productivity advice', signals
+    );
 
-    // Custom patterns from user
+    // User-defined custom patterns
     for (const customPattern of this.customPatterns) {
       try {
         const regex = new RegExp(customPattern, 'i');
         if (regex.test(text)) {
-          score += 20; // High weight for user-defined patterns
+          score += SCORE_CUSTOM_PATTERN;
           signals.push(`Custom pattern: ${customPattern}`);
         }
       } catch (e) {
-        console.warn('Invalid custom pattern:', customPattern);
+        console.warn('[SlopStopper] Invalid custom pattern:', customPattern);
       }
     }
-    
+
     const isSlop = score >= threshold.score;
-    const confidence = Math.min(100, Math.round((score / 100) * 100));
-    
+    // Confidence = how far past the threshold we are, capped at 100%
+    const confidence = Math.min(100, Math.round((score / threshold.score) * 100));
+
     return {
       isSlop,
       confidence,
@@ -312,31 +350,36 @@ class SlopDetector {
       threshold: threshold.score
     };
   }
-  
+
   /**
-   * Analyze sentence length variance (AI tends to be more uniform)
+   * Analyze sentence length variance.
+   * Low variance suggests AI authorship (sentences too uniform).
+   * @param {string} text
+   * @returns {number} Score contribution
    */
   analyzeSentenceLengthVariance(text) {
     const sentences = text.split(/[.!?]+/).filter(s => s.trim().length > 10);
     if (sentences.length < 3) return 0;
-    
+
     const lengths = sentences.map(s => s.trim().split(/\s+/).length);
     const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length;
     const variance = lengths.reduce((sum, len) => sum + Math.pow(len - mean, 2), 0) / lengths.length;
     const stdDev = Math.sqrt(variance);
-    
-    // Low variance suggests AI (sentences too uniform) — tighter condition checked first
-    if (stdDev < 3 && sentences.length >= 4) {
-      return 15;
+
+    // Tighter condition checked first — very uniform sentences
+    if (stdDev < VARIANCE_TIGHT_STD && sentences.length >= VARIANCE_MIN_SENTENCES) {
+      return VARIANCE_TIGHT_SCORE;
     }
-    if (stdDev < 5 && sentences.length >= 4) {
-      return 10;
+    if (stdDev < VARIANCE_LOOSE_STD && sentences.length >= VARIANCE_MIN_SENTENCES) {
+      return VARIANCE_LOOSE_SCORE;
     }
     return 0;
   }
-  
+
   /**
-   * Check if text is overly formal for Twitter context
+   * Check for overly formal language in a casual social media context.
+   * @param {string} text
+   * @returns {number} Score contribution
    */
   analyzeFormalityMismatch(text) {
     const formalMarkers = [
@@ -349,31 +392,25 @@ class SlopDetector {
       /\btherefore\b.*\bthus\b/i,
       /\bvis-à-vis\b/i
     ];
-    
+
     let score = 0;
     for (const marker of formalMarkers) {
-      if (marker.test(text)) {
-        score += 8;
-      }
+      if (marker.test(text)) score += SCORE_FORMALITY;
     }
-    
     return score;
   }
-  
+
   /**
-   * Update configuration
+   * Update configuration at runtime (called when user changes settings).
+   * @param {{ sensitivity?: string, customPatterns?: string[] }} config
    */
   updateConfig(config) {
-    if (config.sensitivity) {
-      this.sensitivity = config.sensitivity;
-    }
-    if (config.customPatterns) {
-      this.customPatterns = config.customPatterns;
-    }
+    if (config.sensitivity) this.sensitivity = config.sensitivity;
+    if (config.customPatterns) this.customPatterns = config.customPatterns;
   }
 }
 
-// Export for use in content script
+// Export for Node.js (used by scripts/test-detector.js and scripts/export-reports.js)
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = SlopDetector;
 }

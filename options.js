@@ -5,28 +5,39 @@ const defaultSettings = {
   sensitivity: 'medium',
   showStats: true,
   displayMode: 'collapsed',
-  totalScanned: 0,
-  totalRemoved: 0,
   whitelist: [],
   blacklist: []
 };
 
 let settings = { ...defaultSettings };
+// accountScores is loaded for display only; mutations are handled by the content scripts.
 let accountScores = {};
 
-// Load settings and account data
-async function loadSettings() {
-  const stored = await chrome.storage.sync.get(Object.keys(defaultSettings));
-  settings = { ...defaultSettings, ...stored };
+// Aggregate stats displayed on this page (derived from stored twitterStats + linkedinStats)
+let displayStats = { totalScanned: 0, totalRemoved: 0 };
 
-  const localData = await chrome.storage.local.get(['accountScores', 'stats']);
-  if (localData.accountScores) {
-    accountScores = localData.accountScores;
+async function loadSettings() {
+  // config is the source of truth for detection settings
+  const stored = await chrome.storage.sync.get(['config', 'showStats', 'displayMode', 'whitelist', 'blacklist']);
+
+  if (stored.config) {
+    settings.enabled     = stored.config.enabled     ?? settings.enabled;
+    settings.sensitivity = stored.config.sensitivity ?? settings.sensitivity;
+    settings.displayMode = stored.config.displayMode ?? settings.displayMode;
   }
-  if (localData.stats) {
-    settings.totalScanned = localData.stats.tweetsScanned || settings.totalScanned;
-    settings.totalRemoved = localData.stats.slopDetected || settings.totalRemoved;
-  }
+  if (stored.showStats  !== undefined) settings.showStats  = stored.showStats;
+  if (stored.displayMode !== undefined) settings.displayMode = stored.displayMode;
+  if (stored.whitelist) settings.whitelist = stored.whitelist;
+  if (stored.blacklist)  settings.blacklist  = stored.blacklist;
+
+  // Load aggregate stats from both platforms
+  const localData = await chrome.storage.local.get(['accountScores', 'twitterStats', 'linkedinStats']);
+  if (localData.accountScores) accountScores = localData.accountScores;
+
+  const twitterStats  = localData.twitterStats  || {};
+  const linkedinStats = localData.linkedinStats || {};
+  displayStats.totalScanned = (twitterStats.tweetsScanned || 0) + (linkedinStats.postsScanned || 0);
+  displayStats.totalRemoved = (twitterStats.slopDetected  || 0) + (linkedinStats.slopDetected || 0);
 
   updateUI();
   renderAccountsList();
@@ -35,17 +46,16 @@ async function loadSettings() {
 }
 
 function updateUI() {
-  document.getElementById('enabled').checked = settings.enabled;
-  document.getElementById('sensitivity').value = settings.sensitivity;
-  document.getElementById('showStats').checked = settings.showStats;
-  document.getElementById('displayMode').value = settings.displayMode;
+  document.getElementById('enabled').checked      = settings.enabled;
+  document.getElementById('sensitivity').value    = settings.sensitivity;
+  document.getElementById('showStats').checked    = settings.showStats;
+  document.getElementById('displayMode').value    = settings.displayMode;
 
-  // Update stats
-  document.getElementById('totalScanned').textContent = settings.totalScanned.toLocaleString();
-  document.getElementById('totalRemoved').textContent = settings.totalRemoved.toLocaleString();
+  document.getElementById('totalScanned').textContent = displayStats.totalScanned.toLocaleString();
+  document.getElementById('totalRemoved').textContent = displayStats.totalRemoved.toLocaleString();
 
-  const filterRate = settings.totalScanned > 0
-    ? ((settings.totalRemoved / settings.totalScanned) * 100).toFixed(1)
+  const filterRate = displayStats.totalScanned > 0
+    ? ((displayStats.totalRemoved / displayStats.totalScanned) * 100).toFixed(1)
     : 0;
   document.getElementById('filterRate').textContent = `${filterRate}%`;
 }
@@ -61,7 +71,7 @@ function renderAccountsList() {
       <div class="empty-state">
         <div class="empty-state-icon">📊</div>
         <p>No accounts tracked yet</p>
-        <p style="font-size: 12px;">Browse Twitter to start building account reputation data</p>
+        <p style="font-size: 12px;">Browse Twitter or LinkedIn to start building account reputation data</p>
       </div>
     `;
     return;
@@ -73,21 +83,23 @@ function renderAccountsList() {
         <tr>
           <th>Account</th>
           <th>AI Score</th>
-          <th>Tweets Analyzed</th>
+          <th>Posts Analyzed</th>
           <th>Confidence</th>
           <th>Actions</th>
         </tr>
       </thead>
       <tbody>
         ${accounts.map(([username, data]) => {
-          const scoreClass = data.slopScore > 0.7 ? 'score-high' :
-                            data.slopScore > 0.4 ? 'score-medium' : 'score-low';
+          const scoreClass   = data.slopScore > 0.7 ? 'score-high' :
+                               data.slopScore > 0.4 ? 'score-medium' : 'score-low';
           const scorePercent = Math.round(data.slopScore * 100);
+          // tweetsAnalyzed is the unified key used by both content scripts
+          const analyzed = data.tweetsAnalyzed || 0;
           return `
             <tr>
-              <td><a href="https://twitter.com/${username}" target="_blank" style="color: #1da1f2;">@${username}</a></td>
+              <td><span style="color: #1da1f2;">@${username}</span></td>
               <td><span class="score-badge ${scoreClass}">${scorePercent}%</span></td>
-              <td>${data.tweetsAnalyzed}</td>
+              <td>${analyzed}</td>
               <td><span class="confidence-badge">${data.confidence}</span></td>
               <td>
                 <button class="action-btn whitelist" data-action="whitelist" data-username="${username}">Whitelist</button>
@@ -101,8 +113,6 @@ function renderAccountsList() {
   `;
 
   container.innerHTML = tableHTML;
-
-  // Add event listeners for action buttons
   container.querySelectorAll('.action-btn').forEach(btn => {
     btn.addEventListener('click', handleAccountAction);
   });
@@ -147,29 +157,40 @@ function renderBlacklist() {
 }
 
 function handleAccountAction(e) {
-  const action = e.target.dataset.action;
-  const username = e.target.dataset.username;
-
-  if (action === 'whitelist') {
-    addToList('whitelist', username);
-  } else if (action === 'blacklist') {
-    addToList('blacklist', username);
+  const { action, username } = e.target.dataset;
+  if (action === 'whitelist' || action === 'blacklist') {
+    addToList(action, username);
   }
 }
 
-async function addToList(listType, username) {
-  const normalizedUsername = username.toLowerCase().replace('@', '');
+/**
+ * Validate a username string (alphanumeric + underscores, 1–50 chars).
+ * Accepts both Twitter handles and LinkedIn slugs.
+ * @param {string} username
+ * @returns {string|null} Normalized username or null if invalid
+ */
+function normalizeUsername(username) {
+  const cleaned = username.trim().replace(/^@/, '');
+  // Allow alphanumeric, underscores, and hyphens (LinkedIn slugs use hyphens)
+  if (/^[a-zA-Z0-9_-]{1,50}$/.test(cleaned)) return cleaned.toLowerCase();
+  return null;
+}
 
-  if (!settings[listType]) {
-    settings[listType] = [];
+async function addToList(listType, rawUsername) {
+  const username = normalizeUsername(rawUsername);
+  if (!username) {
+    showAlert('Invalid username. Use letters, numbers, underscores, or hyphens only.');
+    return;
   }
+
+  if (!settings[listType]) settings[listType] = [];
 
   // Remove from the other list if present
   const otherList = listType === 'whitelist' ? 'blacklist' : 'whitelist';
-  settings[otherList] = (settings[otherList] || []).filter(u => u !== normalizedUsername);
+  settings[otherList] = (settings[otherList] || []).filter(u => u !== username);
 
-  if (!settings[listType].includes(normalizedUsername)) {
-    settings[listType].push(normalizedUsername);
+  if (!settings[listType].includes(username)) {
+    settings[listType].push(username);
   }
 
   await chrome.storage.sync.set({
@@ -186,26 +207,21 @@ async function removeFromList(listType, username) {
   settings[listType] = (settings[listType] || []).filter(u => u !== username);
   await chrome.storage.sync.set({ [listType]: settings[listType] });
 
-  if (listType === 'whitelist') {
-    renderWhitelist();
-  } else {
-    renderBlacklist();
-  }
+  if (listType === 'whitelist') renderWhitelist();
+  else renderBlacklist();
 }
 
 async function saveSettings() {
-  settings.enabled = document.getElementById('enabled').checked;
+  settings.enabled     = document.getElementById('enabled').checked;
   settings.sensitivity = document.getElementById('sensitivity').value;
-  settings.showStats = document.getElementById('showStats').checked;
+  settings.showStats   = document.getElementById('showStats').checked;
   settings.displayMode = document.getElementById('displayMode').value;
 
+  // config is the source of truth — content scripts listen for changes.config
   await chrome.storage.sync.set({
-    enabled: settings.enabled,
-    sensitivity: settings.sensitivity,
     showStats: settings.showStats,
-    displayMode: settings.displayMode,
     config: {
-      enabled: settings.enabled,
+      enabled:     settings.enabled,
       sensitivity: settings.sensitivity,
       displayMode: settings.displayMode
     }
@@ -218,35 +234,34 @@ function showAlert(message) {
   const alert = document.getElementById('saveAlert');
   alert.textContent = message;
   alert.style.display = 'block';
-  setTimeout(() => {
-    alert.style.display = 'none';
-  }, 3000);
+  setTimeout(() => { alert.style.display = 'none'; }, 3000);
 }
 
 async function resetSettings() {
   if (confirm('Reset all settings to defaults? This will not clear statistics or account data.')) {
     settings = {
       ...defaultSettings,
-      totalScanned: settings.totalScanned,
-      totalRemoved: settings.totalRemoved,
       whitelist: settings.whitelist,
       blacklist: settings.blacklist
     };
-    await chrome.storage.sync.set(settings);
+    await chrome.storage.sync.set({
+      showStats: settings.showStats,
+      config: {
+        enabled:     settings.enabled,
+        sensitivity: settings.sensitivity,
+        displayMode: settings.displayMode
+      }
+    });
     updateUI();
   }
 }
 
 async function resetStats() {
   if (confirm('Clear all statistics? This cannot be undone.')) {
-    settings.totalScanned = 0;
-    settings.totalRemoved = 0;
-    await chrome.storage.sync.set({
-      totalScanned: 0,
-      totalRemoved: 0
-    });
+    displayStats = { totalScanned: 0, totalRemoved: 0 };
     await chrome.storage.local.set({
-      stats: { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() }
+      twitterStats:  { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now(), platform: 'twitter' },
+      linkedinStats: { postsScanned: 0,  slopDetected: 0, sessionStart: Date.now(), platform: 'linkedin' }
     });
     updateUI();
   }
@@ -265,15 +280,13 @@ async function clearAccountData() {
 function setupTabs() {
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      // Update button states
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
 
-      // Show/hide tab content
       const tabName = btn.dataset.tab;
-      document.getElementById('flaggedTab').style.display = tabName === 'flagged' ? 'block' : 'none';
-      document.getElementById('whitelistTab').style.display = tabName === 'whitelist' ? 'block' : 'none';
-      document.getElementById('blacklistTab').style.display = tabName === 'blacklist' ? 'block' : 'none';
+      document.getElementById('flaggedTab').style.display   = tabName === 'flagged'    ? 'block' : 'none';
+      document.getElementById('whitelistTab').style.display = tabName === 'whitelist'  ? 'block' : 'none';
+      document.getElementById('blacklistTab').style.display = tabName === 'blacklist'  ? 'block' : 'none';
     });
   });
 }
@@ -301,22 +314,21 @@ document.getElementById('addBlacklist').addEventListener('click', () => {
 });
 
 document.getElementById('exportData').addEventListener('click', () => {
-  // Export account data as JSON
-  const exportData = {
+  const exportPayload = {
     accountScores,
     whitelist: settings.whitelist,
     blacklist: settings.blacklist,
     stats: {
-      totalScanned: settings.totalScanned,
-      totalRemoved: settings.totalRemoved
+      totalScanned: displayStats.totalScanned,
+      totalRemoved: displayStats.totalRemoved
     },
     exportedAt: new Date().toISOString()
   };
 
-  const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
+  const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href     = url;
   a.download = `slop-stopper-data-${new Date().toISOString().split('T')[0]}.json`;
   a.click();
   URL.revokeObjectURL(url);

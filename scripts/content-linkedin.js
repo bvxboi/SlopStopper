@@ -1,5 +1,16 @@
 // Slop Stopper - LinkedIn Content Script
-// Monitors LinkedIn feed and flags AI-generated content using compliant methods
+// Monitors the LinkedIn feed and flags AI-generated content
+
+// --- Timing / observer constants ---
+const SAVE_INTERVAL_MS       = 30000; // how often stats are persisted to storage
+const DEBOUNCE_MS            = 500;   // mutation observer debounce
+const OBSERVER_ROOT_MARGIN   = '100px'; // pre-load buffer for IntersectionObserver
+const INIT_DELAY_MS          = 1500;  // wait for page to settle before first scan
+const ACCOUNT_RETENTION_DAYS = 30;   // days before an unseen account is pruned
+
+// Note: a manual "Report as AI" button is not yet implemented for LinkedIn.
+// LinkedIn's feed DOM is more dynamic and there is no stable action-bar anchor
+// equivalent to Twitter's [role="group"]. This is tracked for a future release.
 
 class LinkedInSlopStopper {
   constructor() {
@@ -34,10 +45,10 @@ class LinkedInSlopStopper {
 
     this.detector = new SlopDetector(this.config);
 
-    // Initial scan with delay to let page settle
-    setTimeout(() => this.setupObserver(), 1500);
+    // Wait for the page to settle before scanning
+    setTimeout(() => this.setupObserver(), INIT_DELAY_MS);
 
-    // Listen for config updates
+    // React to config changes from popup/options
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       chrome.storage.onChanged.addListener((changes) => {
         if (changes.config) {
@@ -54,7 +65,7 @@ class LinkedInSlopStopper {
       });
     }
 
-    // Listen for messages from popup
+    // Respond to stat requests from the popup
     if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (request.action === 'getStats') {
@@ -64,8 +75,8 @@ class LinkedInSlopStopper {
       });
     }
 
-    // Save stats periodically
-    setInterval(() => this.saveStats(), 30000);
+    // Persist stats periodically
+    setInterval(() => this.saveStats(), SAVE_INTERVAL_MS);
   }
 
   async loadConfig() {
@@ -100,9 +111,9 @@ class LinkedInSlopStopper {
   }
 
   cleanOldAccounts() {
-    const thirtyDaysAgo = Date.now() - (30 * 24 * 60 * 60 * 1000);
+    const cutoff = Date.now() - (ACCOUNT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
     for (const username of Object.keys(this.accountScores)) {
-      if (this.accountScores[username].lastSeen < thirtyDaysAgo) {
+      if (this.accountScores[username].lastSeen < cutoff) {
         delete this.accountScores[username];
       }
     }
@@ -125,22 +136,20 @@ class LinkedInSlopStopper {
   setupObserver() {
     if (!this.config.enabled) return;
 
-    // Use IntersectionObserver - only process posts when visible
+    // Only process posts when they scroll into view
     this.intersectionObserver = new IntersectionObserver(
       (entries) => this.handleIntersection(entries),
       {
         root: null,
-        rootMargin: '100px',
+        rootMargin: OBSERVER_ROOT_MARGIN,
         threshold: 0.1
       }
     );
 
-    // Observe existing posts
     this.observeNewPosts();
 
-    // Use MutationObserver to detect new posts
     const mutationObserver = new MutationObserver(
-      this.debounce(() => this.observeNewPosts(), 500)
+      this.debounce(() => this.observeNewPosts(), DEBOUNCE_MS)
     );
 
     mutationObserver.observe(document.body, {
@@ -150,7 +159,6 @@ class LinkedInSlopStopper {
   }
 
   observeNewPosts() {
-    // LinkedIn post selectors - targeting feed posts and article posts
     const postSelectors = [
       '.feed-shared-update-v2',
       '.feed-shared-article',
@@ -159,7 +167,6 @@ class LinkedInSlopStopper {
     ];
 
     const posts = document.querySelectorAll(postSelectors.join(', '));
-
     posts.forEach(post => {
       if (!this.processedPosts.has(post)) {
         this.intersectionObserver.observe(post);
@@ -184,16 +191,14 @@ class LinkedInSlopStopper {
 
   scheduleBatchProcess() {
     if (this.debounceTimer) return;
-
     this.debounceTimer = setTimeout(() => {
       this.processBatch();
       this.debounceTimer = null;
-    }, 500);
+    }, DEBOUNCE_MS);
   }
 
   processBatch() {
     const posts = this.pendingPosts.splice(0, this.pendingPosts.length);
-
     posts.forEach(post => {
       if (!this.processedPosts.has(post)) {
         this.processedPosts.add(post);
@@ -202,6 +207,10 @@ class LinkedInSlopStopper {
     });
   }
 
+  /**
+   * Run detection on a single LinkedIn post element.
+   * @param {HTMLElement} post
+   */
   processPost(post) {
     if (!this.config.enabled) return;
 
@@ -211,12 +220,10 @@ class LinkedInSlopStopper {
     const username = this.extractUsername(post);
     this.stats.postsScanned++;
 
-    // Check whitelist - skip if whitelisted
-    if (username && this.whitelist.includes(username.toLowerCase())) {
-      return;
-    }
+    // Whitelisted accounts are never filtered
+    if (username && this.whitelist.includes(username.toLowerCase())) return;
 
-    // Check blacklist - always flag if blacklisted
+    // Blacklisted accounts are always filtered
     if (username && this.blacklist.includes(username.toLowerCase())) {
       this.stats.slopDetected++;
       this.flagPost(post, username, {
@@ -227,17 +234,11 @@ class LinkedInSlopStopper {
       return;
     }
 
-    // Get account reputation adjustment
     const accountData = username ? this.accountScores[username] : null;
     const thresholdAdjustment = this.getThresholdAdjustment(accountData);
-
-    // Analyze with account context
     const analysis = this.detector.analyze(text, thresholdAdjustment);
 
-    // Update account tracking
-    if (username) {
-      this.updateAccountScore(username, analysis.isSlop);
-    }
+    if (username) this.updateAccountScore(username, analysis.isSlop);
 
     if (analysis.isSlop) {
       this.stats.slopDetected++;
@@ -246,7 +247,6 @@ class LinkedInSlopStopper {
   }
 
   extractPostText(post) {
-    // LinkedIn post text containers
     const textSelectors = [
       '.feed-shared-update-v2__description',
       '.feed-shared-text',
@@ -259,23 +259,18 @@ class LinkedInSlopStopper {
       const container = post.querySelector(selector);
       if (container) {
         const text = container.textContent?.trim();
-        if (text && text.length > 50) {
-          return text;
-        }
+        if (text && text.length > 50) return text;
       }
     }
 
-    // Fallback: get all text content
+    // Fallback: use all text content in the post element
     const allText = post.textContent?.trim();
-    if (allText && allText.length > 100) {
-      return allText;
-    }
+    if (allText && allText.length > 100) return allText;
 
     return null;
   }
 
   extractUsername(post) {
-    // Look for profile links in LinkedIn posts
     const profileLinkSelectors = [
       'a.app-aware-link[href*="/in/"]',
       'a[href*="/in/"]',
@@ -288,11 +283,8 @@ class LinkedInSlopStopper {
       if (link) {
         const href = link.getAttribute('href');
         if (href) {
-          // Extract username from /in/username or /in/username/
           const match = href.match(/\/in\/([^\/\?]+)/);
-          if (match && match[1]) {
-            return match[1].toLowerCase();
-          }
+          if (match && match[1]) return match[1].toLowerCase();
         }
       }
     }
@@ -301,19 +293,13 @@ class LinkedInSlopStopper {
   }
 
   getThresholdAdjustment(accountData) {
-    if (!accountData || accountData.confidence === 'low') {
-      return 0;
-    }
+    if (!accountData || accountData.confidence === 'low') return 0;
 
-    // High slop accounts get stricter threshold
-    if (accountData.slopScore > 0.7) {
-      return -10;
-    }
+    // High-slop accounts: lower threshold (easier to flag)
+    if (accountData.slopScore > 0.7) return -10;
 
-    // Low slop accounts get lenient threshold
-    if (accountData.slopScore < 0.2 && accountData.confidence === 'high') {
-      return 10;
-    }
+    // Low-slop, high-confidence accounts: raise threshold (harder to flag)
+    if (accountData.slopScore < 0.2 && accountData.confidence === 'high') return 10;
 
     return 0;
   }
@@ -321,7 +307,7 @@ class LinkedInSlopStopper {
   updateAccountScore(username, isSlop) {
     if (!this.accountScores[username]) {
       this.accountScores[username] = {
-        postsAnalyzed: 0,
+        tweetsAnalyzed: 0, // unified key shared with Twitter accounts
         slopDetected: 0,
         slopScore: 0,
         lastSeen: Date.now(),
@@ -330,34 +316,31 @@ class LinkedInSlopStopper {
     }
 
     const account = this.accountScores[username];
-    account.postsAnalyzed++;
-    if (isSlop) {
-      account.slopDetected++;
-    }
-    account.slopScore = account.slopDetected / account.postsAnalyzed;
+    account.tweetsAnalyzed++;
+    if (isSlop) account.slopDetected++;
+    account.slopScore = account.slopDetected / account.tweetsAnalyzed;
     account.lastSeen = Date.now();
 
-    // Update confidence level
-    if (account.postsAnalyzed >= 15) {
+    if (account.tweetsAnalyzed >= 15) {
       account.confidence = 'high';
-    } else if (account.postsAnalyzed >= 5) {
+    } else if (account.tweetsAnalyzed >= 5) {
       account.confidence = 'medium';
     }
   }
 
+  /**
+   * Insert the collapsed detection card before the post element.
+   * @param {HTMLElement} post
+   * @param {string|null} username
+   * @param {{ isSlop: boolean, confidence: number, signals: string[] }} analysis
+   */
   flagPost(post, username, analysis) {
-    // Mark the post as detected
     post.setAttribute('data-slop-detected', 'true');
     post.setAttribute('data-slop-confidence', analysis.confidence.toString());
 
-    // Find the container
-    const container = post;
-
-    // Create collapsed card
     const card = this.createCollapsedCard(username, analysis, post);
-    container.parentNode.insertBefore(card, container);
+    post.parentNode.insertBefore(card, post);
 
-    // Apply display mode
     if (this.config.displayMode === 'hidden') {
       card.style.display = 'none';
     }
@@ -384,7 +367,6 @@ class LinkedInSlopStopper {
       </div>
     `;
 
-    // Handle expand/collapse
     const expandBtn = card.querySelector('.slop-expand-btn');
     expandBtn.addEventListener('click', () => {
       const isExpanded = card.classList.toggle('expanded');
@@ -401,11 +383,7 @@ class LinkedInSlopStopper {
   updateDisplayMode() {
     const cards = document.querySelectorAll('.slop-collapsed-card');
     cards.forEach(card => {
-      if (this.config.displayMode === 'hidden') {
-        card.style.display = 'none';
-      } else {
-        card.style.display = '';
-      }
+      card.style.display = this.config.displayMode === 'hidden' ? 'none' : '';
     });
   }
 
@@ -417,7 +395,7 @@ class LinkedInSlopStopper {
           accountScores: this.accountScores
         });
       } catch (e) {
-        // Silently fail - not critical
+        // Stats persistence is non-critical; ignore storage errors
       }
     }
   }

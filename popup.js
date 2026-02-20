@@ -1,5 +1,9 @@
 // Popup script
 
+// Default stats shapes used when no stored data exists yet
+const DEFAULT_TWITTER_STATS  = { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() };
+const DEFAULT_LINKEDIN_STATS = { postsScanned: 0,  slopDetected: 0, sessionStart: Date.now() };
+
 let settings = {
   enabled: true,
   sensitivity: 'medium',
@@ -10,42 +14,45 @@ let accountScores = {};
 
 // Load settings and stats
 async function loadData() {
-  // Load settings
-  const stored = await chrome.storage.sync.get(['enabled', 'sensitivity', 'showStats']);
-  settings = { ...settings, ...stored };
+  // config is the source of truth for enabled/sensitivity (content scripts read from it)
+  const stored = await chrome.storage.sync.get(['config', 'showStats']);
+  if (stored.config) {
+    settings.enabled    = stored.config.enabled    ?? settings.enabled;
+    settings.sensitivity = stored.config.sensitivity ?? settings.sensitivity;
+  }
+  if (stored.showStats !== undefined) {
+    settings.showStats = stored.showStats;
+  }
 
-  // Load account scores and stored stats
+  // Load stored stats and account scores
   const localData = await chrome.storage.local.get(['accountScores', 'twitterStats', 'linkedinStats']);
   if (localData.accountScores) {
     accountScores = localData.accountScores;
   }
 
-  // Update UI with stored stats first
+  updateUI();
   updateStats({
-    twitterStats: localData.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() },
-    linkedinStats: localData.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() }
+    twitterStats:  localData.twitterStats  || DEFAULT_TWITTER_STATS,
+    linkedinStats: localData.linkedinStats || DEFAULT_LINKEDIN_STATS
   });
   updateAccountsSummary();
 
-  // Get stats from active tab if on Twitter or LinkedIn
+  // Try to get live stats from the active tab if it's a supported platform
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && tab.url && (tab.url.includes('twitter.com') || tab.url.includes('x.com') || tab.url.includes('linkedin.com'))) {
+  if (tab?.url && (tab.url.includes('twitter.com') || tab.url.includes('x.com') || tab.url.includes('linkedin.com'))) {
     try {
       chrome.tabs.sendMessage(tab.id, { action: 'getStats' }, (response) => {
-        if (chrome.runtime.lastError) {
-          // Tab might not have content script loaded
-          return;
-        }
+        if (chrome.runtime.lastError) return; // content script not loaded — expected on fresh tabs
+
         if (response) {
-          // Merge live stats with stored stats
           if (response.platform === 'twitter') {
             updateStats({
-              twitterStats: response,
-              linkedinStats: localData.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() }
+              twitterStats:  response,
+              linkedinStats: localData.linkedinStats || DEFAULT_LINKEDIN_STATS
             });
           } else if (response.platform === 'linkedin') {
             updateStats({
-              twitterStats: localData.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() },
+              twitterStats:  localData.twitterStats || DEFAULT_TWITTER_STATS,
               linkedinStats: response
             });
           }
@@ -56,46 +63,45 @@ async function loadData() {
         }
       });
     } catch (e) {
-      // Ignore errors when tab doesn't have content script
+      console.warn('[SlopStopper] Could not reach content script in active tab:', e);
     }
   }
 }
 
 function updateUI() {
-  // Update toggles
-  const enabledToggle = document.getElementById('enabledToggle');
-  enabledToggle.classList.toggle('active', settings.enabled);
-
-  const statsToggle = document.getElementById('statsToggle');
-  statsToggle.classList.toggle('active', settings.showStats);
-
-  // Update sensitivity
+  document.getElementById('enabledToggle').classList.toggle('active', settings.enabled);
+  document.getElementById('statsToggle').classList.toggle('active', settings.showStats);
   document.getElementById('sensitivity').value = settings.sensitivity;
 }
 
 function updateStats(stats) {
-  const twitterStats = stats.twitterStats || { tweetsScanned: 0, slopDetected: 0, sessionStart: Date.now() };
-  const linkedinStats = stats.linkedinStats || { postsScanned: 0, slopDetected: 0, sessionStart: Date.now() };
+  const twitterStats  = stats.twitterStats  || DEFAULT_TWITTER_STATS;
+  const linkedinStats = stats.linkedinStats || DEFAULT_LINKEDIN_STATS;
 
   document.getElementById('tweetsScanned').textContent = (twitterStats.tweetsScanned || 0).toLocaleString();
-  document.getElementById('postsScanned').textContent = (linkedinStats.postsScanned || 0).toLocaleString();
+  document.getElementById('postsScanned').textContent  = (linkedinStats.postsScanned  || 0).toLocaleString();
 
   const totalSlop = (twitterStats.slopDetected || 0) + (linkedinStats.slopDetected || 0);
   document.getElementById('slopRemoved').textContent = totalSlop.toLocaleString();
 
-  // Calculate session time using the earliest session start
-  const earliestStart = Math.min(twitterStats.sessionStart || Date.now(), linkedinStats.sessionStart || Date.now());
+  // Use the earlier session start across both platforms
+  const earliestStart = Math.min(
+    twitterStats.sessionStart  || Date.now(),
+    linkedinStats.sessionStart || Date.now()
+  );
   const sessionMinutes = Math.floor((Date.now() - earliestStart) / 60000);
   document.getElementById('sessionTime').textContent =
-    sessionMinutes < 60 ? `${sessionMinutes}m` : `${Math.floor(sessionMinutes / 60)}h ${sessionMinutes % 60}m`;
+    sessionMinutes < 60
+      ? `${sessionMinutes}m`
+      : `${Math.floor(sessionMinutes / 60)}h ${sessionMinutes % 60}m`;
 }
 
 function updateAccountsSummary() {
-  const summary = document.getElementById('accountsSummary');
-  const countEl = document.getElementById('accountsCount');
+  const summary       = document.getElementById('accountsSummary');
+  const countEl       = document.getElementById('accountsCount');
   const topAccountsEl = document.getElementById('topAccounts');
 
-  // Filter to accounts with medium or high confidence and sort by slop score
+  // Only show accounts with medium/high confidence and meaningful slop score
   const flaggedAccounts = Object.entries(accountScores)
     .filter(([_, data]) => data.confidence !== 'low' && data.slopScore > 0.3)
     .sort((a, b) => b[1].slopScore - a[1].slopScore);
@@ -108,11 +114,10 @@ function updateAccountsSummary() {
   summary.style.display = 'block';
   countEl.textContent = flaggedAccounts.length;
 
-  // Show top 3
   const topThree = flaggedAccounts.slice(0, 3);
   topAccountsEl.innerHTML = topThree.map(([username, data]) => {
     const scorePercent = Math.round(data.slopScore * 100);
-    const scoreClass = data.slopScore > 0.7 ? 'high' : 'medium';
+    const scoreClass   = data.slopScore > 0.7 ? 'high' : 'medium';
     return `
       <div class="account-item">
         <span class="account-name">@${username}</span>
@@ -125,8 +130,8 @@ function updateAccountsSummary() {
 // Event listeners
 document.getElementById('enabledToggle').addEventListener('click', async () => {
   settings.enabled = !settings.enabled;
+  // config is the source of truth — content scripts listen for changes.config
   await chrome.storage.sync.set({
-    enabled: settings.enabled,
     config: { enabled: settings.enabled, sensitivity: settings.sensitivity }
   });
   updateUI();
@@ -141,7 +146,6 @@ document.getElementById('statsToggle').addEventListener('click', async () => {
 document.getElementById('sensitivity').addEventListener('change', async (e) => {
   settings.sensitivity = e.target.value;
   await chrome.storage.sync.set({
-    sensitivity: settings.sensitivity,
     config: { enabled: settings.enabled, sensitivity: settings.sensitivity }
   });
 });
@@ -155,8 +159,6 @@ document.getElementById('viewAllAccounts').addEventListener('click', () => {
   chrome.runtime.openOptionsPage();
 });
 
-// Initialize
+// Initialize and refresh every 3 seconds while popup is open
 loadData();
-
-// Refresh stats every 3 seconds while popup is open
 setInterval(loadData, 3000);
