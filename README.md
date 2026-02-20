@@ -90,7 +90,7 @@ Click the 🛑 icon to:
 
 Help improve detection:
 1. Test on real feeds
-2. Document missed AI content
+2. Document missed AI content.  A flag appears next to share tweet button that can add something not automatically recognized.  These flags will help finetune and improve detection over time.
 3. Submit pattern improvements
 4. Report issues
 
